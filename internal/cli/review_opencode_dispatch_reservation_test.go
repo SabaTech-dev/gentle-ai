@@ -2,11 +2,16 @@ package cli
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/gentleman-programming/gentle-ai/v5/internal/reviewtransaction"
 )
@@ -37,6 +42,21 @@ func assertOpenCodeV2ReservationRefusal(t *testing.T, relay *openCodeDuplicateRe
 	if code := relay.wait(t); code != 1 || relay.stderr.String() != stderr+"\n" {
 		t.Fatalf("refusal: exit=%d stderr=%q; want exit=1 stderr=%q", code, relay.stderr.String(), stderr+"\n")
 	}
+}
+
+// A V2 relay always ends a refusal with one bounded refused frame. Consume it
+// before waiting so the process can exit with stdin closed.
+func closeOpenCodeRelayAfterRefusal(t *testing.T, relay *openCodeDuplicateRelayProcess) int {
+	t.Helper()
+	relay.closeInput(t)
+	var refused openCodeTransportRefusedFrame
+	if err := relay.stdout.Decode(&refused); err != nil {
+		t.Fatalf("expected a refused frame after closing relay stdin: %v", err)
+	}
+	if refused.Operation != "refused" {
+		t.Fatalf("frame = %s/%s, want refused", refused.Operation, refused.Error)
+	}
+	return relay.wait(t)
 }
 
 func TestOpenCodeV2DispatchReservationKeepsSiblingLensesIndependent(t *testing.T) {
@@ -187,6 +207,175 @@ func TestOpenCodeV2DispatchReservationDoesNotInferHostStop(t *testing.T) {
 				assertApprovedCompactAuthorityBurned(t, store, started.LineageID)
 			}
 		})
+	}
+}
+
+// A definite admission rejection resolves the dispatch: the slot must be
+// released so the exact binding STATUS re-offers can be launched again (#6368).
+func TestOpenCodeV2DispatchReservationReleasedAfterAdmissionRefusal(t *testing.T) {
+	shim, host := openCodeV2ReservationTestShim(t), t.TempDir()
+	repo, started, _, _ := newArtifactReview(t, false)
+	task := openCodeV2StatusProviderTask(t, repo, started.LineageID)
+	start := openCodeTransportEnvelope{Schema: openCodeReviewTransportSchema, Operation: "start", Agent: task.Agent, Prompt: task.Prompt}
+	status := func() []byte {
+		return frozenCollectEnvelope(t, explicitFrozenReviewingStatus(t, repo, started.LineageID))
+	}
+	before := status()
+
+	relay := startOpenCodeDuplicateRelayProcess(t, shim, host, start)
+	prompt := relay.readFrame(t)
+	if !openCodeDuplicateDispatchable(prompt) {
+		t.Fatalf("fresh slot did not dispatch: %s/%s", prompt.Operation, prompt.Error)
+	}
+	invalid := `{"lens":"` + task.Agent + `","inspection":{},"findings":null,"evidence":null}`
+	relay.send(t, openCodeTransportEnvelope{Schema: openCodeReviewTransportSchema, Operation: "complete", Nonce: prompt.Nonce, Output: &invalid})
+	relay.closeInput(t)
+	var refused openCodeTransportRefusedFrame
+	if err := relay.stdout.Decode(&refused); err != nil {
+		t.Fatalf("decode refusal: %v", err)
+	}
+	if refused.Operation != "refused" || refused.Error != "output_refused" || refused.Cause != "result_schema_violation" {
+		t.Fatalf("refusal = %#v, want output_refused/result_schema_violation", refused)
+	}
+	if code := relay.wait(t); code != 1 {
+		t.Fatalf("refusal exit = %d, want 1", code)
+	}
+	if strings.Contains(relay.stderr.String(), invalid) {
+		t.Fatalf("refusal stderr leaked reviewer bytes: %q", relay.stderr.String())
+	}
+	if !bytes.Equal(status(), before) {
+		t.Fatal("admission refusal changed public STATUS")
+	}
+
+	again := startOpenCodeDuplicateRelayProcess(t, shim, host, start)
+	if relaunched := again.readFrame(t); !openCodeDuplicateDispatchable(relaunched) {
+		t.Fatalf("relaunch after rejection = %s/%s, want a dispatchable prompt", relaunched.Operation, relaunched.Error)
+	}
+	if code := closeOpenCodeRelayAfterRefusal(t, again); code != 1 {
+		t.Fatalf("relaunch exit = %d, want 1", code)
+	}
+	if !bytes.Equal(status(), before) {
+		t.Fatal("relaunch changed public STATUS")
+	}
+}
+
+func openCodeV2LegacyDispatchSlot(t *testing.T, store reviewtransaction.CompactStore, record reviewtransaction.CompactRecord, lens string) string {
+	t.Helper()
+	key := sha256.Sum256([]byte(record.State.CapturePhaseRevision + "\x00" + record.State.InitialSnapshot.Identity + "\x00" + lens))
+	return filepath.Join(store.Dir, "opencode-dispatch", hex.EncodeToString(key[:]))
+}
+
+// A pre-fix lineage can hold an empty slot beside a later rejected-results
+// record. STATUS re-offers that slot; the next dispatch must reclaim it, while
+// a record that is not newer and any slot content must keep the old claim.
+func TestOpenCodeV2DispatchReservationReconcilesResolvedLegacySlot(t *testing.T) {
+	shim, host := openCodeV2ReservationTestShim(t), t.TempDir()
+	for _, scenario := range []struct {
+		name         string
+		recordAfter  time.Duration
+		withContent  bool
+		dispatchable bool
+	}{
+		{name: "newer_record_reclaims", recordAfter: time.Minute, dispatchable: true},
+		{name: "older_record_keeps_claim", recordAfter: -time.Hour},
+		{name: "slot_content_keeps_claim", recordAfter: time.Minute, withContent: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			repo, started, store, record := newArtifactReview(t, false)
+			task := openCodeV2StatusProviderTask(t, repo, started.LineageID)
+			slot := openCodeV2LegacyDispatchSlot(t, store, record, task.Agent)
+			if err := os.MkdirAll(slot, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if scenario.withContent {
+				if err := os.WriteFile(filepath.Join(slot, "unexpected"), []byte("unchanged"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			path, err := writeReviewRejectedResult(context.Background(), repo, reviewRejectedResultMeta{
+				LineageID: started.LineageID, Lens: task.Agent, Attempt: 1, Reason: "reviewer_result_not_admissible",
+			}, []byte(`{"stale":true}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			base := time.Now()
+			if err := os.Chtimes(slot, base, base); err != nil {
+				t.Fatal(err)
+			}
+			after := base.Add(scenario.recordAfter)
+			if err := os.Chtimes(path, after, after); err != nil {
+				t.Fatal(err)
+			}
+			start := openCodeTransportEnvelope{Schema: openCodeReviewTransportSchema, Operation: "start", Agent: task.Agent, Prompt: task.Prompt}
+			relay := startOpenCodeDuplicateRelayProcess(t, shim, host, start)
+			frame := relay.readFrame(t)
+			if scenario.dispatchable {
+				if !openCodeDuplicateDispatchable(frame) {
+					t.Fatalf("resolved legacy slot = %s/%s, want dispatchable", frame.Operation, frame.Error)
+				}
+				if code := closeOpenCodeRelayAfterRefusal(t, relay); code != 1 {
+					t.Fatalf("reclaim exit = %d, want 1", code)
+				}
+				return
+			}
+			if frame.Operation != "refused" || frame.Error != "lens_already_in_progress" {
+				t.Fatalf("unresolved legacy slot = %s/%s, want lens_already_in_progress", frame.Operation, frame.Error)
+			}
+			if code := relay.wait(t); code != 1 || !strings.Contains(relay.stderr.String(), "lens_already_in_progress") {
+				t.Fatalf("legacy refusal: exit=%d stderr=%q", code, relay.stderr.String())
+			}
+		})
+	}
+}
+
+// A withdrawn unachievable declaration releases the dispatch slot it stood
+// in for; otherwise STATUS re-offers a slot the relay still refuses.
+func TestOpenCodeV2DispatchReservationReleasedByUnachievableWithdraw(t *testing.T) {
+	shim, host := openCodeV2ReservationTestShim(t), t.TempDir()
+	repo, started, _, _ := newArtifactReview(t, false)
+	task := openCodeV2StatusProviderTask(t, repo, started.LineageID)
+	start := openCodeTransportEnvelope{Schema: openCodeReviewTransportSchema, Operation: "start", Agent: task.Agent, Prompt: task.Prompt}
+
+	reserved := startOpenCodeDuplicateRelayProcess(t, shim, host, start)
+	if prompt := reserved.readFrame(t); !openCodeDuplicateDispatchable(prompt) {
+		t.Fatalf("fresh slot did not dispatch: %s/%s", prompt.Operation, prompt.Error)
+	}
+	if err := reserved.cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	if code := reserved.wait(t); code != -1 {
+		t.Fatalf("killed relay exit = %d, want -1", code)
+	}
+
+	var status ReviewTargetStatusResult
+	var rendered bytes.Buffer
+	if err := RunReview([]string{"status", "--cwd", repo, "--lineage", started.LineageID,
+		"--contract", ReviewIntegrationContractV2, "--agent", "opencode", "--next-transition"}, &rendered); err != nil {
+		t.Fatal(err)
+	}
+	decodeStrictReviewJSON(t, rendered.Bytes(), &status)
+	input := status.NextTransition.Collect.Inputs[0]
+	binding := []string{
+		"--cwd", repo, "--lineage", reviewTransitionArgumentValue(t, input, "lineage"),
+		"--target", reviewTransitionArgumentValue(t, input, "target"),
+		"--expected-revision", reviewTransitionArgumentValue(t, input, "expected-revision"),
+		"--request-hash", input.ArtifactSubject.SubjectHash,
+	}
+	var declared bytes.Buffer
+	if err := RunReview(append([]string{"capture-unachievable"}, append(append([]string{}, binding...), "--reason", "relay_transport_bound_exceeded")...), &declared); err != nil {
+		t.Fatalf("declare unachievable: %v\n%s", err, declared.String())
+	}
+	var withdrawn bytes.Buffer
+	if err := RunReview(append([]string{"capture-unachievable"}, append(append([]string{}, binding...), "--withdraw=true")...), &withdrawn); err != nil {
+		t.Fatalf("withdraw: %v\n%s", err, withdrawn.String())
+	}
+
+	again := startOpenCodeDuplicateRelayProcess(t, shim, host, start)
+	if relaunched := again.readFrame(t); !openCodeDuplicateDispatchable(relaunched) {
+		t.Fatalf("relaunch after withdraw = %s/%s, want a dispatchable prompt", relaunched.Operation, relaunched.Error)
+	}
+	if code := closeOpenCodeRelayAfterRefusal(t, again); code != 1 {
+		t.Fatalf("relaunch exit = %d, want 1", code)
 	}
 }
 

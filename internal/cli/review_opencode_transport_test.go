@@ -1164,7 +1164,9 @@ func TestOpenCodeReviewTransportLensRefusalNamesScrubbedAdmissionCause(t *testin
 		t.Fatal(err)
 	}
 	for _, test := range []struct{ name, payload, cause string }{
-		{name: "retired role envelope", payload: `{"review_result":{"lens_results":[{"lens":"` + lens + `","findings":[],"evidence":["reviewed"]}]}}`, cause: "reviewer_result_not_admissible"},
+		// S5 (#6368): a retired wrapper fails the reviewer-result schema, so it
+		// now names the bounded schema cause rather than the generic one.
+		{name: "retired role envelope", payload: `{"review_result":{"lens_results":[{"lens":"` + lens + `","findings":[],"evidence":["reviewed"]}]}}`, cause: "result_schema_violation"},
 		{name: "prefixed proof ref", payload: string(encoded), cause: "proof_path_out_of_scope"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -1716,4 +1718,52 @@ func TestOpenCodeV2RelayAdmitsBoundLensAndNamesAgentMismatch(t *testing.T) {
 		t.Fatalf("V2 lens closure = %#v", terminal)
 	}
 	assertApprovedCompactAuthorityBurned(t, store, record.State.LineageID)
+}
+
+// A schema-invalid reviewer result is a resolved rejection: the refused frame
+// names a bounded, nameable cause, the Go vocabulary and the V2 plugin
+// allow-list carry it, and no reviewer byte reaches the parent (#6368).
+func TestOpenCodeV2RelayRefusedFrameNamesResultSchemaViolation(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires git worktrees")
+	}
+	reviewEnabledHome(t)
+	openCodeV2RuntimeForTest(t)
+	repo, _, _, record := newArtifactReview(t, false)
+	lens := record.State.SelectedLenses[0]
+	start := openCodeLensTransportStart(t, repo, record, lens)
+	start.Agent = lens
+	originalRandom := openCodeTransportRandom
+	t.Cleanup(func() { openCodeTransportRandom = originalRandom })
+	openCodeTransportRandom = func(nonce []byte) (int, error) { clear(nonce); return len(nonce), nil }
+	invalid := `{"lens":"` + lens + `","inspection":{},"findings":null,"evidence":null}`
+	var input bytes.Buffer
+	encoder := json.NewEncoder(&input)
+	for _, frame := range []openCodeTransportEnvelope{start, {
+		Schema: openCodeReviewTransportSchema, Operation: "complete", Nonce: strings.Repeat("0", 32), Output: &invalid,
+	}} {
+		if err := encoder.Encode(frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(repo)
+	var relayed bytes.Buffer
+	if err := runReviewOpenCodeTransport(nil, &input, &relayed); err == nil {
+		t.Fatal("V2 relay admitted a schema-invalid reviewer result")
+	}
+	lines := strings.Split(strings.TrimSuffix(relayed.String(), "\n"), "\n")
+	want := `{"schema":"` + openCodeReviewTransportSchema + `","operation":"refused","error":"output_refused","cause":"result_schema_violation"}`
+	if len(lines) != 2 || lines[1] != want {
+		t.Fatalf("V2 relay emitted %d frames ending in %q, want the prompt frame then %q", len(lines), lines[len(lines)-1], want)
+	}
+	if !slices.Contains(openCodeRefusalCauses, "result_schema_violation") {
+		t.Fatal("Go refusal cause vocabulary lacks result_schema_violation")
+	}
+	source, err := assets.Read("opencode/plugins-v2/opencode-review-transport.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(source, `"result_schema_violation"`) {
+		t.Fatal("V2 plugin cause allow-list lacks result_schema_violation")
+	}
 }
