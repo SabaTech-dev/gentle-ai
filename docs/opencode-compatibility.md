@@ -81,11 +81,15 @@ one bound to its role.
   existing pass-through for an already materialized Task. Pass-through cannot
   independently capture a result. Other selected lenses can still run.
   The reason means the slot is reserved, not that the child is known to be
-  running. A disconnect, cancellation, or failure without an admitted result
-  does not make the slot safe to retry. Check `review status --next-transition`
-  for native review progress; rerunning STATUS does not clear a reservation.
-  An admitted result remains captured, and a different native review slot
-  has its own reservation. There is no reservation reset command.
+  running. A definite rejection, a host that ended the call without delivering
+  a result, or `review capture-unachievable --withdraw=true` releases the
+  reservation, so the exact binding STATUS re-offers can be dispatched again.
+  An uncertain outcome (abrupt exit, provider error, host-output extraction
+  failure, capture failure, timeout, malformed frame) keeps it. Check
+  `review status --next-transition` for native review progress; rerunning STATUS
+  alone does not clear a reservation. An admitted result remains captured, and a
+  different native review slot has its own reservation. There is no separate
+  reservation reset command: the resolution paths above are the only releases.
 - **Refusal cause.** A refused V2 Task reaches the parent as
   `opencode_review_transport_relay_refused (reason: <reason>)`, where the reason
   is one bounded code (`capability_unavailable`, `envelope_invalid`,
@@ -95,6 +99,8 @@ one bound to its role.
   admission refused the child's result, the refusal also names one bounded cause:
   `opencode_review_transport_relay_refused (reason: output_refused, cause: <cause>)`,
   where the cause is `reviewer_result_not_admissible`,
+  `result_schema_violation` (the child result was malformed, undecodable, or
+  lacked the required findings/evidence arrays),
   `validator_result_not_admissible`, `targeted_validation_inconclusive`,
   `role_capture_failed`, or a native admission diagnostic code
   (`inspection_coverage`, `invalid_finding_location`,
