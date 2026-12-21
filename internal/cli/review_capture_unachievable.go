@@ -130,6 +130,24 @@ func RunReviewCaptureUnachievable(args []string, stdout io.Writer) error {
 		if err != nil {
 			return reviewPreflightError(err)
 		}
+		if removed {
+			// The declaration stood in for this exact lens slot. Retracting it
+			// also frees the dispatch reservation held for that slot, so the
+			// restored STATUS offer can actually be launched again (#6368).
+			// A derivation or release failure leaves the claim in place: STATUS
+			// still re-offers the slot and a later withdraw can retry.
+			if frozen, frozenErr := (reviewtransaction.SnapshotBuilder{Repo: root}).FrozenCandidateContext(ctx, state.InitialSnapshot); frozenErr == nil {
+				for _, attempt := range state.UnachievableLensAttempts {
+					if attempt.SubjectHash != *requestHash {
+						continue
+					}
+					if subject, subjectErr := reviewtransaction.NewArtifactSubject(state, state.CapturePhaseRevision, frozen, attempt.Lens, attempt.SelectedOrder, ""); subjectErr == nil {
+						_ = store.ReleaseOpenCodeLensDispatch(ctx, subject)
+					}
+					break
+				}
+			}
+		}
 		// Both outcomes are success: removed=true mutated the authority,
 		// removed=false found nothing to retract (already withdrawn, or
 		// never declared). Either way the guarantee this call promises
