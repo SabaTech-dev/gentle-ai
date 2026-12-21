@@ -81,11 +81,12 @@ one bound to its role.
   existing pass-through for an already materialized Task. Pass-through cannot
   independently capture a result. Other selected lenses can still run.
   The reason means the slot is reserved, not that the child is known to be
-  running. A definite rejection, a host that ended the call without delivering
-  a result, or `review capture-unachievable --withdraw=true` releases the
-  reservation, so the exact binding STATUS re-offers can be dispatched again.
-  An uncertain outcome (abrupt exit, provider error, host-output extraction
-  failure, capture failure, timeout, malformed frame) keeps it. Check
+  running. A definite rejection of the delivered result, or `review
+  capture-unachievable --withdraw=true`, releases the reservation, so the exact
+  binding STATUS re-offers can be dispatched again. An uncertain outcome keeps
+  it: a host that ended the call without delivering a result, an abrupt exit, a
+  provider error, a host-output extraction failure, a capture failure, a
+  timeout, a malformed frame. Check
   `review status --next-transition` for native review progress; rerunning STATUS
   alone does not clear a reservation. An admitted result remains captured, and a
   different native review slot has its own reservation. There is no separate

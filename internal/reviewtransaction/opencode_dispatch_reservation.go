@@ -75,8 +75,9 @@ func (store CompactStore) openCodeLensDispatchSubject(ctx context.Context, subje
 // slot. The resolved store path supplies the repository and lineage; the
 // remaining key is the capture phase, target and selected lens. An empty
 // directory is enough: atomic creation is the claim, not a PID or a lease.
-// Only resolved outcomes release it -- an admission refusal, a proven-missing
-// result, a capture-unachievable withdrawal, or reconciled legacy evidence.
+// Only resolved outcomes release it -- an admission refusal, a capture-unachievable
+// withdrawal, or reconciled legacy evidence. A host that ended the call without
+// delivering a result is not a resolved outcome.
 // An uncertain outcome keeps the claim (issue #6368).
 func (store CompactStore) ReserveOpenCodeLensDispatch(ctx context.Context, subject ArtifactSubject) error {
 	common, dir, slot, release, err := store.openCodeLensDispatchSubject(ctx, subject)
