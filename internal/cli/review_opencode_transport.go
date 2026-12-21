@@ -212,6 +212,21 @@ type openCodeTransportSession struct {
 	passThrough    bool
 }
 
+// releaseResolvedLensDispatch frees the slot this relay reserved only when a
+// definite admission rejection resolved the dispatch. A storage failure is
+// deliberately ignored -- the claim stays, which is safe -- so it can never
+// mask the original refusal. Uncertain outcomes, including a clean EOF with
+// no completion (a host disconnect is not proof that its child stopped),
+// abrupt exit, provider errors, host-output extraction failure, capture
+// failure, timeouts, and malformed frames, never call this and keep the claim
+// (issue #6368, invariant S2).
+func (session openCodeTransportSession) releaseResolvedLensDispatch(ctx context.Context) {
+	if session.binding.Role != "" || session.passThrough {
+		return
+	}
+	_ = session.store.ReleaseOpenCodeLensDispatch(ctx, session.lensRequest.Subject)
+}
+
 var openCodeTransportRandom = rand.Read
 var openCodeTransportTrailingClosureTimeout = 5 * time.Second
 
@@ -557,6 +572,7 @@ func openCodeTransportComplete(ctx context.Context, session openCodeTransportSes
 		preserved := reviewRejectedResultClause(ctx, session.root, reviewRejectedResultMeta{
 			LineageID: record.State.LineageID, Lens: session.lensRequest.Binding.Lens, Attempt: 1, Reason: err.Error(),
 		}, hostOutput)
+		session.releaseResolvedLensDispatch(ctx)
 		return openCodeTransportEnvelope{}, &openCodeTransportRefusal{code: "opencode_reviewer_result_refused", cause: openCodeTransportLensRefusalCause(err), preserved: preserved}
 	}
 	captured, err := store.CaptureAdmittedReviewerResult(ctx, reviewtransaction.CompactAdmittedReviewerResultRequest{
@@ -917,10 +933,40 @@ var openCodeTransportAdmissionDiagnosticCauses = []string{
 	"candidate_causality_unclaimed_id", "candidate_causality_evidence_degraded",
 }
 
+// openCodeDispatchSchemaViolationPrefixes are fixed Go-owned messages from the
+// lens extraction, decode and explicit-array checks, never reviewer text. They
+// let the refusal name a schema violation distinctly without forwarding any
+// payload byte, path, or admission prose (issue #6368, #4599).
+var openCodeDispatchSchemaViolationPrefixes = []string{
+	"decode reviewer result:",
+	"reviewer result requires explicit findings and evidence arrays",
+	"review provider result contains no JSON object",
+	"canonicalize reviewer result:",
+}
+
+func openCodeDispatchResultSchemaViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := err.Error()
+	if strings.Contains(message, " provider result admission ") {
+		return true
+	}
+	for _, prefix := range openCodeDispatchSchemaViolationPrefixes {
+		if strings.HasPrefix(message, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // openCodeTransportLensRefusalCause classifies a refused lens result by the
 // bounded diagnostic code native admission attached to it, never by its
 // prose, so no reviewer byte or path reaches the rendered refusal.
 func openCodeTransportLensRefusalCause(err error) string {
+	if openCodeDispatchResultSchemaViolation(err) {
+		return "result_schema_violation"
+	}
 	var admission *reviewtransaction.ArtifactAdmissionError
 	if errors.As(err, &admission) && admission.Diagnostic != nil && slices.Contains(openCodeTransportAdmissionDiagnosticCauses, admission.Diagnostic.Code) {
 		return admission.Diagnostic.Code
@@ -949,7 +995,7 @@ func openCodeTransportAuthorityUnavailable(cause error) error {
 // beside its reason. The plugin forwards only these exact codes and drops any
 // other value, so free text, paths, or payload bytes never reach the parent.
 var openCodeRefusalCauses = append([]string{
-	"reviewer_result_not_admissible", "validator_result_not_admissible",
+	"reviewer_result_not_admissible", "result_schema_violation", "validator_result_not_admissible",
 	"targeted_validation_inconclusive", "role_capture_failed",
 }, openCodeTransportAdmissionDiagnosticCauses...)
 

@@ -38,6 +38,7 @@ const REFUSAL_REASONS: ReadonlySet<string> = new Set(Object.values(REFUSAL_REASO
 // reach the parent. An absent or unknown cause keeps the reason-only refusal.
 const REFUSAL_CAUSES: ReadonlySet<string> = new Set([
   "reviewer_result_not_admissible",
+  "result_schema_violation",
   "validator_result_not_admissible",
   "targeted_validation_inconclusive",
   "role_capture_failed",
