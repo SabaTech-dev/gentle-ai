@@ -135,8 +135,19 @@ func parseReviewProviderRoleCapture(command string, args []string, stdout io.Wri
 	if reviewProviderHostRelayMaterializeRuntime(binding.runtime) && binding.execute {
 		return nil, reviewPreflightError(fmt.Errorf("review %s --execute is unavailable for %q: it is host-mediated; run the STATUS-issued `--materialize` operation and submit the host result through `--input`", command, binding.runtime)) // refusal:by-design world-action: Go never spawns a process for a host-relay runtime; the host materializes, runs its own reviewer, and submits the raw result
 	}
-	if !reviewProviderCaptureRuntime(binding.runtime) && reviewCaptureBoundRuntimeCapability(binding.runtime).Transport != reviewImmutableTransportPiHostRelay {
-		return nil, reviewPreflightError(fmt.Errorf("review %s provider runtime %q has no Go-owned role capture contract", command, binding.runtime)) // refusal:by-design world-action: only compiled adapters and the Pi host relay collect non-lens provider roles
+	if !reviewProviderCaptureRuntime(binding.runtime) {
+		switch reviewCaptureBoundRuntimeCapability(binding.runtime).Transport {
+		case reviewImmutableTransportPiHostRelay:
+		case reviewImmutableTransportOpenCodeProviderInjected:
+			// OpenCode's managed V2 transport runs the Go-issued role Task in
+			// the host and submits its raw result through --input with the
+			// exact negotiated binding; Go still owns admission and capture.
+			if binding.input == "" {
+				return nil, reviewPreflightError(fmt.Errorf("review %s for %q requires --input with the raw host-run provider result; Go never spawns a process or materializes the role prompt for a host-relay runtime", command, binding.runtime)) // refusal:by-design world-action: only compiled adapters execute provider roles in process
+			}
+		default:
+			return nil, reviewPreflightError(fmt.Errorf("review %s provider runtime %q has no Go-owned role capture contract", command, binding.runtime)) // refusal:by-design world-action: only compiled adapters and the host-relay runtimes collect non-lens provider roles
+		}
 	}
 	ctx := context.Background()
 	var err error
