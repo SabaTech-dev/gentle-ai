@@ -86,11 +86,35 @@ one bound to its role.
   binding STATUS re-offers can be dispatched again. An uncertain outcome keeps
   it: a host that ended the call without delivering a result, an abrupt exit, a
   provider error, a host-output extraction failure, a capture failure, a
-  timeout, a malformed frame. Check
-  `review status --next-transition` for native review progress; rerunning STATUS
-  alone does not clear a reservation. An admitted result remains captured, and a
-  different native review slot has its own reservation. There is no separate
-  reservation reset command: the resolution paths above are the only releases.
+  timeout, a malformed frame. The one provider-side exception is a bounded
+  launch abort (`MessageAbortedError`, `APIError`, `ProviderAuthError` on a failed
+  Task call, for example a model fallback before the reviewer ran): the V2
+  plugin sends the `opencode_task_launch_aborted` signal, Go declares that exact
+  slot unachievable and withdraws the declaration, so STATUS offers the slot
+  again without a manual command. Check `review status --next-transition` for
+  native review progress; rerunning STATUS alone does not clear an uncertain
+  reservation. For an uncertain outcome the manual recovery is the exact pair
+  `review capture-unachievable --lineage <lineage> --target <target>
+  --expected-revision <revision> --request-hash <subject-hash> --reason <cause>`
+  followed by the same command with `--withdraw=true`, both using the binding
+  offered by `review status --contract gentle-ai.review-integration/v2
+  --agent opencode --next-transition`; withdrawal frees only that slot's
+  reservation. An admitted result remains captured, and a different native
+  review slot has its own reservation. There is no separate reservation reset
+  command: the resolution paths above are the only releases.
+- **Manual refuter submission.** When OpenCode's managed V2 transport cannot
+  complete the refuter Task, the exact `provider_refuter_required` binding from
+  `review status --contract gentle-ai.review-integration/v2 --agent opencode
+  --next-transition` can also be submitted by hand:
+  `review capture-refuter --lineage <lineage> --expected-revision <revision>
+  --target <target> --repository-context <rctx3-handle> --agent opencode
+  --input <file>`, where `<file>` carries the Go-issued refuter schema
+  (`https://gentle-ai.dev/schema/review/refuter/v1`) with the exact
+  `refuter_request_hash` and one `results[]` entry per issued finding
+  (`finding_id`, `outcome`, `proof_refs`). Go validates the schema and the exact
+  authority, repository context, request hash, and finding ids; any mismatch is
+  refused without persisting anything. `--execute` and `--materialize` remain
+  unavailable for OpenCode because its transport is host-mediated.
 - **Refusal cause.** A refused V2 Task reaches the parent as
   `opencode_review_transport_relay_refused (reason: <reason>)`, where the reason
   is one bounded code (`capability_unavailable`, `envelope_invalid`,

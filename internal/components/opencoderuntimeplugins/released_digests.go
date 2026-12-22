@@ -31,7 +31,8 @@ var releasedPluginDigests = map[string][]string{
 		"0f2a91a3579f65d5b04a94c0833103d2b9c37a7869c3880eed34d8bbbdc0e3c5", // plugins-v2/ v4.1.0 to v4.3.1
 		"e4f82346c097a648ad0e6b47c3449b78d7183599c4164ddde1b471f38f5a9cba", // plugins-v2/ v4.4.0 to v5.0.0
 		"a94626fa75a235d2df8613e863213353873d51bea5ee6e95a5baa5a9fa5e13ed", // plugins-v2/ v5.1.0 to v5.3.1
-		"4e24473fcbd5e7a5dbb5c0eb26ab4f4e1ac826b53ec0132a5902f48cdaeea9a1", // plugins-v2/ unreleased
+		"4e24473fcbd5e7a5dbb5c0eb26ab4f4e1ac826b53ec0132a5902f48cdaeea9a1", // plugins-v2/ v5.3.1-saba.3
+		"7c5a489aca6f5629e777cc8b4684674846c9a673cfb2d50a702c61480213cd1f", // plugins-v2/ unreleased
 	},
 	"review-result-artifacts.ts": {
 		"5f22438ddf29e1c0f0aad68a48f8feb4c188a01e8d6853d062a09c60a7e39936", // plugins/ v2.1.7

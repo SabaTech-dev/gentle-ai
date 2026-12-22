@@ -33,6 +33,12 @@ const REFUSAL_REASON = {
 type RefusalReason = (typeof REFUSAL_REASON)[keyof typeof REFUSAL_REASON]
 const REFUSAL_REASONS: ReadonlySet<string> = new Set(Object.values(REFUSAL_REASON))
 
+// Bounded OpenCode provider error names that prove the Task launch itself was
+// aborted or failed before the reviewer could run. A timeout, an empty result,
+// and unclassified errors stay uncertain and keep the Go reservation.
+const LAUNCH_ABORT_ERRORS: ReadonlySet<string> = new Set(["MessageAbortedError", "APIError", "ProviderAuthError"])
+const LAUNCH_ABORT_SIGNAL = "opencode_task_launch_aborted"
+
 // Bounded refusal causes. Go may name one beside the reason; the plugin only
 // forwards an exact member, so admission prose, paths, or child bytes never
 // reach the parent. An absent or unknown cause keeps the reason-only refusal.
@@ -80,7 +86,7 @@ interface TransportFrame {
 
 interface Relay {
   prompt: Promise<{ nonce: string; prompt: string }>
-  complete: (output: unknown) => Promise<string>
+  complete: (output: unknown, launchAborted?: boolean) => Promise<string>
   signal: AbortSignal
   close: () => void
 }
@@ -165,12 +171,12 @@ function startRelay(cwd: string, prompt: string, agent: string): Relay {
   return {
     prompt: promptFrame,
     signal: abort.signal,
-    complete: async (output: unknown) => {
+    complete: async (output: unknown, launchAborted = false) => {
       const materialized = await promptFrame
       if (abort.signal.aborted) return resultFrame
       const completion: TransportFrame = { schema: TRANSPORT.Schema, operation: TRANSPORT.Complete, nonce: materialized.nonce }
       if (typeof output === "string") completion.output = output
-      else completion.error = "opencode_task_host_output_unavailable"
+      else completion.error = launchAborted ? LAUNCH_ABORT_SIGNAL : "opencode_task_host_output_unavailable"
       child.stdin.end(JSON.stringify(completion) + "\n")
       return resultFrame
     },
@@ -359,7 +365,10 @@ export default Plugin.define({
             // forward its acknowledgement or the independent parent inbox item.
             if (child.status === "running") raw = await backgroundOutput(registration, child.sessionID, call.sessionID, input.agent as string, prompt)
           }
-          const result = await registration.relay.complete(raw)
+          const error = call.status === "error" ? call.error : undefined
+          const errorName = error && typeof error === "object" ? (error as { name?: unknown }).name : undefined
+          const launchAborted = typeof errorName === "string" && LAUNCH_ABORT_ERRORS.has(errorName)
+          const result = await registration.relay.complete(raw, launchAborted)
           if (call.status === "completed") call.result = { ...call.result, output: { ...child, status: "completed", output: result }, content: result }
         } catch (cause) { return refuse(refusalReason(cause), refusalCause(cause)) }
         finally { clearOwned(key) }
