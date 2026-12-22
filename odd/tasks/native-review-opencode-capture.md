@@ -1,0 +1,19 @@
+# native-review-opencode-capture: completar la revisión nativa en el runtime OpenCode
+
+Objetivo: cerrar en el fork `SabaTech-dev/gentle-ai` los dos bloqueos que impiden terminar una revisión nativa de riesgo alto sobre OpenCode: el refutador no tiene captura manual `--input` para el runtime anfitrión `opencode`, y un lanzamiento de lente abortado por el proveedor deja una reserva que solo se levanta a mano. Rama `fix/native-review-opencode-capture` sobre `v5.3.1-saba.3` (`e074525fa`).
+
+## Specs
+
+- S1a: `gentle-ai review capture-refuter` acepta `--input` con `--agent=opencode` para un resultado de refutador producido por el runtime anfitrión, validándolo contra `https://gentle-ai.dev/schema/review/refuter/v1` (`refuter_request_hash`, `results[]` con `finding_id`, `outcome` en `corroborated | refuted | inconclusive`, `proof_refs`) y enlazándolo al linaje, objetivo, revisión esperada, contexto de repositorio y hash de petición exactos, igual que `capture-result` enlaza una lente. Un enlace erróneo, un hash de petición erróneo o un `finding_id` desconocido se rechazan sin persistir nada. `review status --next-transition` conserva su forma publicada para OpenCode (`external.run_provider_role`, sin descriptor de envío).
+- S1b: cuando el anfitrión informa de que un lanzamiento de lente terminó sin resultado porque el propio lanzamiento fue abortado o falló en el proveedor (no un timeout, no un resultado vacío), el plugin de transporte V2 declara la ranura inalcanzable y retira la declaración, de modo que el mismo enlace de STATUS vuelve a ofrecer la ranura y un relanzamiento no es rechazado con `lens_already_in_progress`. Se conserva el invariante de la issue #6368: un resultado incierto mantiene la reserva. La declaración y el retiro los ejecuta Go sobre la autoridad compacta a partir de una señal tipada del plugin, sin que el plugin parsee el prompt ni tome decisiones de autoridad; el catálogo de digests se regenera con `go generate ./internal/components/opencoderuntimeplugins/`.
+
+## Tasks
+
+- [x] T1 S1a: abrir `--input` a `--agent=opencode` en `parseReviewProviderRoleCapture` y conservar la admisión estricta de `reviewProviderCaptureRefuterRaw`, con metadatos de flag en `review_operation_contract.go` — ROJO: `capture-refuter ... --agent opencode --input` falla con «has no Go-owned role capture contract»; verde: captura y avanza a `correction_required`, y todos los rechazos de enlace/esquema/hash/finding dejan la autoridad intacta.
+- [ ] T2 S1b: señal tipada `opencode_task_launch_aborted` en el plugin V2 solo para un error de lanzamiento del proveedor (`call.status === "error"` con nombre acotado), y declaración + retiro + liberación de reserva en Go para ranuras de lente reservadas — ROJO: la señal no existe y el relanzamiento sigue `lens_already_in_progress`; verde: relanzamiento despachable, y los outcomes inciertos (EOF, salida vacía, error sin nombre tipado, timeout) mantienen la reserva. Regenerar `released_digests.go`.
+- [ ] T3 documentación y verificación: `docs/opencode-compatibility.md` describe la captura manual del refutador y la recuperación automática de un lanzamiento abortado frente a la incierto; verificación completa con binario real y comparación contra `v5.3.1-saba.3`.
+
+## Log
+
+- L1 (22-dic-2026), selección del dueño, literal: «Arreglar la revisión nativa (Recommended)».
+- L2 (22-dic-2026) T1: base confirmada en `e074525fa` (`v5.3.1-saba.3`), worktree limpio. ROJO observado sobre la base con `go test ./internal/cli/ -run 'TestOpenCodeCaptureRefuterInput' -count=1 -timeout 5m` (2 tests, 10 subcasos, todos por «has no Go-owned role capture contract»); verde tras el cambio (3 tests, 21 subcasos). STATUS de OpenCode permanece byte-idéntico (`external.run_provider_role`). Risk: item 2 (review admission guard for host-relay refuter results).
