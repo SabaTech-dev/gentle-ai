@@ -207,3 +207,57 @@ for(const type of ['relay disconnection','parent deletion','child deletion','plu
 await duplicate.cleanup();
 `)
 }
+
+func TestOpenCodeV2ReviewRelayLaunchAbortSignal(t *testing.T) {
+	source, _ := Read("opencode/plugins-v2/opencode-review-transport.ts")
+	for _, forbidden := range []string{"capture-unachievable", "repository_context", "subject_hash", "lineage"} {
+		if strings.Contains(source, forbidden) {
+			t.Fatalf("plugin owns authority semantics: %s", forbidden)
+		}
+	}
+	runV2Plugin(t, "opencode-review-transport", `
+const {EventEmitter}=await import('node:events');const children=[];
+globalThis.__spawn=(command,args,options)=>{if(command!=='gentle-ai'||args.join(' ')!=='review opencode-transport')throw Error('unexpected process');if(options.env?.GENTLE_AI_OPENCODE_RELAY_CONTRACT!=='gentle-ai.opencode-relay/v2-staged')throw Error('missing declaration');const child=new EventEmitter();child.stdout=new EventEmitter();child.stderr=new EventEmitter();child.stdin=new EventEmitter();child.frames=[];child.kill=()=>{child.killed=true};child.stdin.write=(line)=>{child.frames.push(JSON.parse(line));queueMicrotask(()=>child.stdout.emit('data',Buffer.from(JSON.stringify({schema:'gentle-ai.provider-transport/v1',operation:'prompt',nonce:'opaque',prompt:'GO PROMPT'})+'\n')))};child.stdin.end=(line)=>{child.frames.push(JSON.parse(line));queueMicrotask(()=>child.stdout.emit('data',Buffer.from(JSON.stringify({schema:'gentle-ai.provider-transport/v1',operation:'refused',error:'provider_failed'})+'\n')))};children.push(child);return child};
+const runningTool=(call,input)=>({type:'tool',id:call.id,name:call.tool,state:{status:'running',input}});
+const calls=new Map();
+const make=async()=>{
+  const hooks={};
+  const cleanup=await plugin.setup({
+    location:{directory:'/project',workspaceID:'one'},
+    session:{async context({sessionID}){const {call,input}=calls.get(sessionID);return [{type:'assistant',id:call.messageID,agent:'parent',content:[runningTool(call,input)]}]}},
+    shell:{async hook(name,fn){await fn({env:{}});return {async dispose(){}}}},
+    tool:{async hook(name,fn){hooks[name]=fn;return {async dispose(){}}}},
+    event:{subscribe(opts){opts.signal.addEventListener('abort',()=>{});return {[Symbol.asyncIterator]:async function*(){while(!opts.signal.aborted)await new Promise(r=>setImmediate(r))}}}},
+  });
+  return {hooks,cleanup};
+};
+const a=await make();
+const cases=[
+  ['MessageAbortedError',{name:'MessageAbortedError',message:'model fallback aborted the launch'},'opencode_task_launch_aborted'],
+  ['APIError',{name:'APIError',message:'provider rejected the launch'},'opencode_task_launch_aborted'],
+  ['ProviderAuthError',{name:'ProviderAuthError',message:'auth failed'},'opencode_task_launch_aborted'],
+  ['UnknownError',{name:'UnknownError',message:'host failure'},'opencode_task_host_output_unavailable'],
+  ['untyped error',{message:'host failure'},'opencode_task_host_output_unavailable'],
+];
+for(const [name,error,want] of cases){
+  const call={tool:'subagent',sessionID:'root-'+name,agent:'parent',messageID:'msg-root-'+name,id:'call-'+name,input:{agent:'review-risk',prompt:'opaque binding'}};
+  calls.set(call.sessionID,{call,input:{agent:'review-risk',prompt:'opaque binding'}});
+  await a.hooks['execute.before'](call);
+  const child=children.at(-1);
+  const callError={...call,status:'error',error};
+  let thrown;
+  try{await a.hooks['execute.after'](callError)}catch(cause){thrown=cause}
+  if(!thrown||child.frames.length!==2||child.frames[1].error!==want||'output' in child.frames[1])throw Error('launch abort signal '+name+': '+JSON.stringify(child.frames[1]));
+  if(callError.error!==error)throw Error('host error replaced: '+name);
+}
+// A completed Task with empty output still forwards empty bytes to Go, not an abort signal.
+const empty={tool:'subagent',sessionID:'root-empty',agent:'parent',messageID:'msg-root-empty',id:'call-empty',input:{agent:'review-risk',prompt:'opaque binding'}};
+calls.set(empty.sessionID,{call:empty,input:{agent:'review-risk',prompt:'opaque binding'}});
+await a.hooks['execute.before'](empty);
+const emptyChild=children.at(-1);
+const emptyResult={...empty,status:'completed',result:{output:{sessionID:'child',status:'completed',output:''},content:''}};
+try{await a.hooks['execute.after'](emptyResult)}catch{}
+if(emptyChild.frames[1].output!==''||'error' in emptyChild.frames[1])throw Error('empty output became abort signal');
+await a.cleanup();
+`)
+}

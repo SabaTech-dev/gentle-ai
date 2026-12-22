@@ -25,6 +25,10 @@ const (
 	openCodeTaskHostOutputLimit            = reviewResultArtifactLimit + 8<<10
 	openCodeTransportEnvelopeMaxBytes      = reviewResultArtifactLimit*2 + 8<<10
 	openCodeTransportMaterializationHeader = "GENTLE_AI_REVIEW_PROVIDER_MATERIALIZATION"
+	// openCodeTaskLaunchAborted is the bounded host signal for a reviewer Task
+	// whose launch itself was aborted or failed in the provider before running.
+	// It is distinct from a timeout, a clean disconnect, and an empty result.
+	openCodeTaskLaunchAborted = "opencode_task_launch_aborted"
 )
 
 // openCodeTransportEnvelope is the strict bidirectional wire protocol shared
@@ -521,7 +525,46 @@ func openCodeProviderRoleResultEnvelope(role reviewProviderRole) string {
 	return `{"schema":"gentle-ai.opencode-review-provider-role/v1","role":"` + string(role) + `","captured":true}`
 }
 
+// releaseAbortedLensDispatch declares and immediately withdraws one bound
+// unachievable lens attempt, then frees its dispatch reservation. Go owns the
+// declaration and withdrawal; the plugin only emits the bounded launch-abort
+// signal, so a failed or aborted provider launch offers the exact STATUS
+// binding again while every uncertain outcome keeps its claim (#6368).
+func (session openCodeTransportSession) releaseAbortedLensDispatch(ctx context.Context) error {
+	if session.binding.Role != "" || session.passThrough || session.lensRequest.Subject.SubjectHash == "" {
+		return nil
+	}
+	if err := authorizeReviewAuthorityMutation(ctx, session.root); err != nil {
+		return err
+	}
+	store, record, err := discoverCompactFacadeReview(ctx, session.root, session.record.State.LineageID, false)
+	if err != nil || store.Dir != session.store.Dir || record.State.CapturePhaseRevision != session.record.State.CapturePhaseRevision {
+		return errors.New("opencode_review_transport_completion_unavailable")
+	}
+	subject := session.lensRequest.Subject
+	binding := session.lensRequest.Binding
+	declaration := reviewtransaction.CompactUnachievableLensAttemptRequest{
+		ExpectedRevision: record.State.CapturePhaseRevision, TargetIdentity: record.State.InitialSnapshot.Identity,
+		Lens: binding.Lens, SelectedOrder: binding.Order, SubjectHash: subject.SubjectHash,
+		Reason: openCodeTaskLaunchAborted,
+	}
+	if _, err := store.RecordUnachievableLensAttempt(ctx, declaration); err != nil {
+		return err
+	}
+	withdrawal := reviewtransaction.CompactUnachievableLensWithdrawalRequest{
+		ExpectedRevision: declaration.ExpectedRevision, TargetIdentity: declaration.TargetIdentity, SubjectHash: declaration.SubjectHash,
+	}
+	if _, err := store.WithdrawUnachievableLensAttempt(ctx, withdrawal); err != nil {
+		return err
+	}
+	return store.ReleaseOpenCodeLensDispatch(ctx, subject)
+}
+
 func openCodeTransportComplete(ctx context.Context, session openCodeTransportSession, envelope openCodeTransportEnvelope) (openCodeTransportEnvelope, error) {
+	if envelope.Error == openCodeTaskLaunchAborted {
+		_ = session.releaseAbortedLensDispatch(ctx)
+		return openCodeTransportEnvelope{}, openCodeTransportFailure("opencode_task_transport_failed")
+	}
 	if envelope.Error != "" {
 		return openCodeTransportEnvelope{}, openCodeTransportFailure("opencode_task_transport_failed")
 	}
