@@ -28,7 +28,8 @@ const (
 	// openCodeTaskLaunchAborted is the bounded host signal for a reviewer Task
 	// whose launch itself was aborted or failed in the provider before running.
 	// It is distinct from a timeout, a clean disconnect, and an empty result.
-	openCodeTaskLaunchAborted = "opencode_task_launch_aborted"
+	openCodeTaskLaunchAborted               = "opencode_task_launch_aborted"
+	openCodeUnachievableReasonLaunchAborted = openCodeTaskLaunchAborted
 )
 
 // openCodeTransportEnvelope is the strict bidirectional wire protocol shared
@@ -539,14 +540,14 @@ func (session openCodeTransportSession) releaseAbortedLensDispatch(ctx context.C
 	}
 	store, record, err := discoverCompactFacadeReview(ctx, session.root, session.record.State.LineageID, false)
 	if err != nil || store.Dir != session.store.Dir || record.State.CapturePhaseRevision != session.record.State.CapturePhaseRevision {
-		return errors.New("opencode_review_transport_completion_unavailable")
+		return openCodeTransportFailure("opencode_review_transport_completion_unavailable")
 	}
 	subject := session.lensRequest.Subject
 	binding := session.lensRequest.Binding
 	declaration := reviewtransaction.CompactUnachievableLensAttemptRequest{
 		ExpectedRevision: record.State.CapturePhaseRevision, TargetIdentity: record.State.InitialSnapshot.Identity,
 		Lens: binding.Lens, SelectedOrder: binding.Order, SubjectHash: subject.SubjectHash,
-		Reason: openCodeTaskLaunchAborted,
+		Reason: openCodeUnachievableReasonLaunchAborted,
 	}
 	if _, err := store.RecordUnachievableLensAttempt(ctx, declaration); err != nil {
 		return err
