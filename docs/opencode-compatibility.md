@@ -96,7 +96,8 @@ one bound to its role.
   reservation. For an uncertain outcome the manual recovery is the exact pair
   `review capture-unachievable --lineage <lineage> --target <target>
   --expected-revision <revision> --request-hash <subject-hash> --reason <cause>`
-  followed by the same command with `--withdraw=true`, both using the binding
+  followed by that same binding **without `--reason`** and with
+  `--withdraw=true` (`--withdraw=true` cannot be combined with `--reason`), both using the binding
   offered by `review status --contract gentle-ai.review-integration/v2
   --agent opencode --next-transition`; withdrawal frees only that slot's
   reservation. An admitted result remains captured, and a different native
@@ -114,7 +115,10 @@ one bound to its role.
   (`finding_id`, `outcome`, `proof_refs`). Go validates the schema and the exact
   authority, repository context, request hash, and finding ids; any mismatch is
   refused without persisting anything. `--execute` and `--materialize` remain
-  unavailable for OpenCode because its transport is host-mediated.
+  unavailable for OpenCode because its transport is host-mediated. The same
+  `--input` admission path also serves `capture-validation --agent opencode`
+  when a host-mediated role capture must be submitted by hand; Go still
+  validates the exact authority and schema before admitting anything.
 - **Refusal cause.** A refused V2 Task reaches the parent as
   `opencode_review_transport_relay_refused (reason: <reason>)`, where the reason
   is one bounded code (`capability_unavailable`, `envelope_invalid`,
