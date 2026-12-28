@@ -91,6 +91,11 @@ func (p *ActivationPlan) effectiveStatus() (ActivationStatus, string) {
 	resolution := resolveLoginShell(p.homeDir, p.options, overlay, !p.applied)
 	switch {
 	case resolution.Status == ActivationStatusReady && !p.applied:
+		// A prepared plan on an already-activated host has nothing left to
+		// apply; report the effective state instead of a pending apply.
+		if !p.hasPendingChanges() {
+			return ActivationStatusReady, resolution.Reason
+		}
 		return ActivationStatusPending, "managed OpenCode launcher activation is prepared but not applied; once applied, " + resolution.Reason
 	case resolution.Status == ActivationStatusUnknown && p.profileReason != "":
 		// The launcher works once PATH reaches it; Gentle AI cannot tell.

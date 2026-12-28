@@ -26,6 +26,19 @@ project/child-agent instructions and an empty deny-all child tool inventory.
 That ordinary child is **not an isolated reviewer**. Scripted output is transport
 proof, not model quality, authority or consent.
 
+## SabaTech fork validation on OpenCode 2.6.7
+
+In addition to the upstream checks above, this fork is exercised on a Linux host
+with OpenCode **2.6.7** and its managed launcher: `gentle-ai sync` converges the
+native V2 agent files and `gentle-ai doctor` reports 12/12 healthy checks, and
+the managed V2 review relay completed a native review end-to-end (OpenCode 2.6
+background Task results arrive through `Tool.Result.metadata` instead of
+`output` and are normalized before the existing strict single-turn admission).
+The dry-run activation report also shows the effective `ready` state when a
+prepared plan has no launcher or login-profile change left to apply. This is
+host validation evidence for those paths, not certification of every V2 surface
+listed as unproven above.
+
 ## V2 native review
 
 The native capability gate admits OpenCode review only for a matching pair: no

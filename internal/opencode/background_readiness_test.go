@@ -94,6 +94,30 @@ func TestActivationReportsReadyOnlyWhenNewLoginShellResolvesLauncher(t *testing.
 	}
 }
 
+// An already-activated host has nothing left to apply: a prepared plan (the
+// dry-run view) must report the state a new shell already has instead of a
+// pending activation that no Apply call would change.
+func TestPreparedActivationWithoutPendingChangesReportsReady(t *testing.T) {
+	fixture := newReadinessFixture(t, "/bin/bash")
+	if _, err := Activate(fixture.home, fixture.options); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := PrepareActivation(fixture.home, fixture.options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := plan.Report()
+	if report.Status != ActivationStatusReady || !report.Effective {
+		t.Fatalf("prepared report = %#v, want ready and effective when nothing is pending", report)
+	}
+	if strings.Contains(report.ActivationReason, "prepared but not applied") {
+		t.Fatalf("activation reason = %q, must not claim a pending apply", report.ActivationReason)
+	}
+	if changed := plan.ChangedPaths(); len(changed) != 0 {
+		t.Fatalf("changed paths = %v, want none before apply", changed)
+	}
+}
+
 // The OpenCode installer appends `export PATH=<home>/.opencode/bin:$PATH` to
 // .zshrc/.bashrc. Interactive rc files run after the login profile, so the real
 // binary precedes the launcher; the report must say so and leave rc files alone.

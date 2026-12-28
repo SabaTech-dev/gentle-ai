@@ -694,6 +694,38 @@ func (p *ActivationPlan) RestartGuidance() string {
 	return ""
 }
 
+// hasPendingChanges reports whether Apply would change any owned launcher or
+// login profile. A prepared plan on an already-activated host has none, so its
+// report matches what a new shell already runs instead of claiming a pending
+// activation Apply would not change.
+func (p *ActivationPlan) hasPendingChanges() bool {
+	if p.action != activationActionOn || !p.capability.Ready() {
+		return false
+	}
+	for _, path := range p.paths {
+		before, ok := p.before[path]
+		if !ok {
+			return true
+		}
+		desired, ok := p.desired[path]
+		if !ok {
+			return true
+		}
+		if !before.exists || !bytes.Equal(before.data, desired) {
+			return true
+		}
+		if p.goos != "windows" && before.mode.Perm() != 0o755 {
+			return true
+		}
+	}
+	for i := range p.profiles {
+		if p.profiles[i].changed {
+			return true
+		}
+	}
+	return false
+}
+
 // ChangedPaths returns paths changed by the last successful Apply call.
 func (p *ActivationPlan) ChangedPaths() []string {
 	if p == nil {
