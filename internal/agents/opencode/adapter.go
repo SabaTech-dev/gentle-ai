@@ -240,6 +240,27 @@ func isCodeGraphCommand(value any) bool {
 	return valid && !pinned
 }
 
+// isEnvPlaceholder accepts OpenCode's native {env:VAR} substitution in the
+// executable slot; the placeholder resolves to the configured binary at load
+// time, just like a bare command name on PATH.
+func isEnvPlaceholder(value string) bool {
+	if !strings.HasPrefix(value, "{env:") || !strings.HasSuffix(value, "}") {
+		return false
+	}
+	name := value[len("{env:") : len(value)-1]
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || (i > 0 && c >= '0' && c <= '9') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 // parseCodeGraphCommand validates a CodeGraph MCP serve command and reports
 // whether it pins a project with a non-empty --path, --path= or -p value.
 func parseCodeGraphCommand(value any) (valid, pinned bool) {
@@ -255,7 +276,7 @@ func parseCodeGraphCommand(value any) (valid, pinned bool) {
 		}
 	}
 	executable := command[0]
-	if executable != "codegraph" {
+	if executable != "codegraph" && !isEnvPlaceholder(executable) {
 		// Recognize Windows absolute paths even when inspecting config on POSIX.
 		normalized := strings.ReplaceAll(executable, `\`, "/")
 		driveAbsolute := len(normalized) > 3 && ((normalized[0] >= 'A' && normalized[0] <= 'Z') || (normalized[0] >= 'a' && normalized[0] <= 'z')) && normalized[1:3] == ":/"

@@ -35,9 +35,12 @@ the managed V2 review relay completed a native review end-to-end (OpenCode 2.6
 background Task results arrive through `Tool.Result.metadata` instead of
 `output` and are normalized before the existing strict single-turn admission).
 The dry-run activation report also shows the effective `ready` state when a
-prepared plan has no launcher or login-profile change left to apply. This is
-host validation evidence for those paths, not certification of every V2 surface
-listed as unproven above.
+prepared plan has no launcher or login-profile change left to apply. The
+OpenCode adapter also accepts OpenCode's native `{env:VAR}` substitution in the
+CodeGraph MCP executable slot as effective wiring, so a config that resolves the
+binary through an environment placeholder is not misreported as missing or
+handed to the legacy installer. This is host validation evidence for those
+paths, not certification of every V2 surface listed as unproven above.
 
 ## V2 native review
 

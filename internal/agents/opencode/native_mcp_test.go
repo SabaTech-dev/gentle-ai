@@ -22,6 +22,10 @@ func TestNativeCodeGraphCommandVariants(t *testing.T) {
 		{"absolute POSIX", `["/opt/tools/codegraph","serve","--mcp"]`, true},
 		{"absolute Windows", `["C:\\Tools\\codegraph.exe","serve","--mcp","--no-watch"]`, true},
 		{"absolute Windows npm shim", `["C:\\Tools\\codegraph.cmd","serve","--mcp"]`, true},
+		{"env placeholder", `["{env:CODEGRAPH_BIN}","serve","--mcp"]`, true},
+		{"env placeholder no watch", `["{env:CODEGRAPH_BIN}","serve","--mcp","--no-watch"]`, true},
+		{"malformed env placeholder", `["{env:}","serve","--mcp"]`, false},
+		{"env placeholder with path is pinned", `["{env:CODEGRAPH_BIN}","serve","--mcp","--path","/other"]`, false},
 		{"relative executable", `["tools/codegraph","serve","--mcp"]`, false},
 		{"wrong POSIX basename", `["/opt/tools/not-codegraph","serve","--mcp"]`, false},
 		{"wrong Windows basename", `["C:\\Tools\\other.exe","serve","--mcp"]`, false},
@@ -92,6 +96,7 @@ func TestNativeCodeGraphWiring(t *testing.T) {
 		want       bool
 	}{
 		{"native", `{"mcp":{"servers":{"codegraph":{"type":"local","command":["codegraph","serve","--mcp"]}}}}`, true},
+		{"native env placeholder", `{"mcp":{"servers":{"codegraph":{"type":"local","command":["{env:CODEGRAPH_BIN}","serve","--mcp"]}}}}`, true},
 		{"legacy canonical", `{"mcp":{"codegraph":{"type":"local","command":["codegraph","serve","--mcp"],"enabled":true}}}`, true},
 		{"legacy no watch", `{"mcp":{"codegraph":{"type":"local","command":["codegraph","serve","--mcp","--no-watch"]}}}`, true},
 		{"legacy disabled", `{"mcp":{"codegraph":{"type":"local","command":["codegraph","serve","--mcp"],"enabled":false}}}`, false},
@@ -128,6 +133,7 @@ func TestCodeGraphWiringToleratesUTF8BOM(t *testing.T) {
 			{"legacy canonical", `{"mcp":{"codegraph":{"type":"local","command":["codegraph","serve","--mcp"],"enabled":true}}}`, true, false, false},
 			{"native canonical", `{"mcp":{"servers":{"codegraph":{"type":"local","command":["codegraph","serve","--mcp"]}}}}`, true, false, false},
 			{"native no watch", `{"mcp":{"servers":{"codegraph":{"type":"local","command":["codegraph","serve","--mcp","--no-watch"]}}}}`, true, false, false},
+			{"native env placeholder", `{"mcp":{"servers":{"codegraph":{"type":"local","command":["{env:CODEGRAPH_BIN}","serve","--mcp"]}}}}`, true, false, false},
 			// Callers check PinnedCodeGraphPath before the native diagnostic.
 			{"native pinned", `{"mcp":{"servers":{"codegraph":{"type":"local","command":["codegraph","serve","--mcp","-p","/x"]}}}}`, false, true, true},
 			{"native disabled", `{"mcp":{"servers":{"codegraph":{"type":"local","command":["codegraph","serve","--mcp"],"disabled":true}}}}`, false, false, true},
