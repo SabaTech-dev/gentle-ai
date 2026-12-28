@@ -140,7 +140,7 @@ const begin=async(c,id,options={})=>{
   const relay=children.at(-1);
   calls.set(id,options.identity??bound(id,c));turns.set(id,options.messages??childTurn(c));
   const gate={enter:pause(),finish:pause()};waits.set(id,gate);
-  return { relay, gate, result:running(c,id) };
+  return { relay, gate, result:options.result?options.result(c,id):running(c,id) };
 };
 const background=await make(undefined,{parent:(c,p)=>{p.content[0].state.input={...c.input,background:true};return [p]}});
 const before=children.length, hidden=call('stripped-background');
@@ -192,6 +192,18 @@ for(const [name,messages] of [
   ['missing-idle',[user(),assistant('review-risk')]],
   ['nonterminal',[user(),assistant('review-risk','RAW','tool-calls'),idle()]],
 ])await failCase(name,{messages});
+
+// OpenCode 2.6.x reports a background Task result in tool metadata and returns
+// the child context newest-first with control entries (model-switched) mixed in.
+const metaRunning=(c,id)=>({...c,status:'completed',result:{metadata:{sessionID:id,status:'running',truncated:false},content:[{type:'text',text:'The subagent is working in the background (sessionID: '+id+').'}]}});
+const metaTurn=(c,text)=>[{type:'model-switched',id:'sw',time:{created:1}},...[user(),assistant(c.input.agent,text),idle()].map((m,i)=>({...m,time:{...(m.time||{}),created:i+2}}))].reverse();
+const metaCall=call('metadata-background');
+const metaRun=await begin(metaCall,'child-metadata',{messages:metaTurn(metaCall,'META BYTES'),result:metaRunning});
+const metaDone=staged.hooks['execute.after'](metaRun.result);
+await metaRun.gate.enter.waiting;
+metaRun.gate.finish.resolve();
+await metaDone;
+if(metaRun.relay.frames.length!==2||metaRun.relay.frames[1].output!=='META BYTES'||metaRun.result.result.output.status!=='completed'||metaRun.result.result.content!=='GO RESULT')throw Error('metadata background result not relayed');
 
 for(const type of ['relay disconnection','parent deletion','child deletion','plugin disposal']){
   const id='child-'+type,c=call(type);

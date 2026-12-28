@@ -230,7 +230,14 @@ export default Plugin.define({
         if (signal.aborted || session?.id !== childID || session.parentID !== parentID || session.agent !== agent) return
         await ctx.session.wait({ sessionID: childID })
         if (signal.aborted) return
-        const messages = await ctx.session.context({ sessionID: childID })
+        const rawMessages = await ctx.session.context({ sessionID: childID }) as Array<Record<string, any>>
+        // OpenCode 2.6.x returns the session context newest-first and mixes
+        // control entries (such as model-switched) into the conversation.
+        // Order the turn by creation time and keep only conversation entries,
+        // so the single-turn contract below stays strict.
+        const messages = rawMessages
+          .filter(message => message.type === "user" || message.type === "assistant" || message.type === "idle")
+          .sort((a, b) => (a.time?.created ?? 0) - (b.time?.created ?? 0))
         // A newly spawned child has exactly one user turn at the start. A
         // subsequent user turn (even with identical text) is not this review.
         const first = messages[0]
@@ -355,8 +362,13 @@ export default Plugin.define({
         if (!registration || registration.owner !== owner || registration.completing) return refuse(REFUSAL_REASON.RelayUnavailable)
         registration.completing = true
         try {
-          const output = call.status === "completed" ? call.result.output : undefined
-          const child = output && typeof output === "object" ? output as Record<string, unknown> : undefined
+          const toolResult = call.status === "completed" ? call.result as { output?: unknown; metadata?: unknown } : undefined
+          const output = toolResult?.output
+          const child = output && typeof output === "object"
+            ? output as Record<string, unknown>
+            : toolResult?.metadata && typeof toolResult.metadata === "object"
+              ? toolResult.metadata as Record<string, unknown>
+              : undefined
           const { prompt } = await registration.relay.prompt
           let raw: string | undefined
           if (input.prompt === prompt && typeof child?.sessionID === "string" && child.sessionID !== "" && child.sessionID !== call.sessionID) {
